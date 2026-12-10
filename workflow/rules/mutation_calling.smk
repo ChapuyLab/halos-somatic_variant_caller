@@ -8,6 +8,11 @@ rule SplitIntervals:
             if target_file
             else "-L " + wgs_interval_bed if wgs_interval_bed else ""
         ),
+        interval_padding=(
+            f"--interval-padding {interval_padding} --interval-merging-rule ALL"
+            if target_file and interval_padding > 0
+            else ""
+        ),
         scatter_count=scatter_count,
         subdivision_mode=(
             "BALANCING_WITHOUT_INTERVAL_SUBDIVISION"
@@ -33,7 +38,7 @@ rule SplitIntervals:
         nodes=1,
     shell:
         "gatk --java-options '-Xmx{resources.mem_mb}m' SplitIntervals -R {input.genome} "
-        "{params.target_file} --subdivision-mode {params.subdivision_mode} "
+        "{params.target_file} {params.interval_padding} --subdivision-mode {params.subdivision_mode} "
         "--scatter-count {params.scatter_count} -O {output.intervals} &> {log}"
 
 

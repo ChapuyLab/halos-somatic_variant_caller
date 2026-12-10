@@ -17,7 +17,7 @@ rule pileupSummaries:
         genome=genome,
         variant=config["common_biallelic"],
     output:
-        table=temp(wrkdir / "{sample}.pileup.table"),
+        table=wrkdir / "{sample}.pileup.table",
     conda:
         "../envs/gatk.yaml"
     threads: 1

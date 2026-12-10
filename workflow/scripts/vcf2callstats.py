@@ -123,8 +123,23 @@ import gzip
 # print(args.input_vcf)
 # print(args.output_vcf)
 
+if __name__ == '__main__':
+    if 'snakemake' in globals():
+        in_vcf = snakemake.input['vcf']
+        out_vcf = snakemake.output['callstats']
+    else:
+        parser = argparse.ArgumentParser(
+            prog='vcf2callstats',
+            description='',
+            epilog=''
+        )
+        parser.add_argument('input_vcf')
+        parser.add_argument('output_vcf')
+        args = parser.parse_args()
+        in_vcf = args.input_vcf
+        out_vcf = args.output_vcf
 
-formatMutect2Output(snakemake.input['vcf'])[
+formatMutect2Output(in_vcf)[
     [
         'contig','position',
         'n_alt_count',
@@ -133,4 +148,4 @@ formatMutect2Output(snakemake.input['vcf'])[
         't_ref_count',
         'failure_reasons','judgement', 't_lod', 'tumor_name', 'normal_name', 'ref_allele', 'alt_allele'
     ]
-].to_csv(snakemake.output['callstats'], sep='\t' , index=False)
+].to_csv(out_vcf, sep='\t' , index=False)

@@ -113,6 +113,7 @@ if "target_file" in config:
     print("Using Targeted/WES Sequencing mode")
     target_file = config["target_file"]
     scatter_count = int(config["scatter_count"]) if "scatter_count" in config else 10
+    interval_padding = int(config["interval_padding"]) if "interval_padding" in config else 100
     interval_folder = False
     # beware please make the scatter appropriate to the number of intervals you have in bed file#
 else:
@@ -124,6 +125,7 @@ else:
         print("Interval folder not found in config")
         scatter_count = 22
     target_file = False
+    interval_padding=0
 
 """
 Set up variables related to annovar

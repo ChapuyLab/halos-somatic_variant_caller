@@ -610,6 +610,7 @@ def main():
         do.SSNVs.drop('Chromosome', axis=1, inplace=True)
     n_calls_post = np.sum(do.SSNVs['judgement']=="KEEP")
     n_calls_added = n_calls_post - n_calls_pre
+    print(f"-> Reclassification {n_calls_post:,} total KEEP ({n_calls_added:,} rescued)'")
     # make output directory if needed
     if not os.path.exists(args.output_dir):
         os.makedirs(args.output_dir)
@@ -643,6 +644,7 @@ def main():
 
     file = open(do.input.output_path + '/' + do.input.output_name + '.number_of_SSNVs_added.txt','w')
     file.write('%s\n'% int(n_calls_added))
+    file.close()
 
 if __name__ == "__main__":
     main()

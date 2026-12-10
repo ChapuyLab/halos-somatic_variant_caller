@@ -204,29 +204,22 @@ def read_annovar_file(file_path, meta, protocol):
 
 
 if __name__ == "__main__":
-    # parser = argparse.ArgumentParser(
-    #     description="Convert annovar and bcftools-csq annotations to MAF", prog="annovar2maf")
-    # parser.add_argument(
-    #     'input', help="Annovar anotations file [Ex: myanno.hg19_multianno.txt] or a csq formatted file.")
-    # parser.add_argument("-t", "--tsb", help="Sample name. Default parses from the file name")
-    # parser.add_argument(
-    #     "-b", "--build", help="Reference genome build [Default: hg38]", default="hg38")
-    # parser.add_argument(
-    #     "-p", "--protocol", help="Protocol used to generate annovar annotations [Default: refGene]", default="refGene", choices=["refGene", "ensGene"])
+    if "snakemake" in locals() or "snakemake" in globals():
+        meta = '\t'.join([str(x) for x in [snakemake.params.get("tsb"), snakemake.params.get("build"), "NA"]])
+        with open(snakemake.output['maf'], 'w') as handle:
+            for output_line in read_annovar_file(snakemake.input["annotated"], meta, snakemake.params.get("protocol")):
+                handle.write(output_line+"\n")
+    else:
+        import argparse
+        parser = argparse.ArgumentParser(description="Convert annovar and bcftools-csq annotations to MAF", prog="annovar2maf")
+        parser.add_argument("-i", "--input", help="Path to input multianno file", required=True)
+        parser.add_argument("-o", "--output", help="Path output maf file", required=True)
+        parser.add_argument("-t", "--tsb", help="Sample name. Default parses from the file name", required=True)
+        parser.add_argument("-b", "--build", help="Reference genome build [Default: hg19]", default="hg19")
+        parser.add_argument("-p", "--protocol", help="Protocol used to generate annovar annotations [Default: wgEncodeGencodeBasicV19]", default="wgEncodeGencodeBasicV19")
+        args = parser.parse_args()
 
-    # args = parser.parse_args()
-
-    #     input:
-    #     annotated=wrkdir / str(output_prefix + "{ifrescue}.avinput.hg19_multianno.txt"),
-    # output:
-    #     maf=wrkdir / str(output_prefix + "{ifrescue}.avinput.hg19_multianno.maf"),
-    # params:
-    #     tsb=output_prefix,
-    #     build=genome_build,
-    #     protocol="refGene",  # replace this later
-
-    meta = '\t'.join([str(x) for x in [snakemake.params.get("tsb"), snakemake.params.get("build"), "NA"]])
-
-    with open(snakemake.output['maf'], 'w') as handle:
-        for output_line in read_annovar_file(snakemake.input["annotated"], meta, snakemake.params.get("protocol")):
-            handle.write(output_line+"\n")
+        meta = '\t'.join([str(x) for x in [args.tsb, args.build, "NA"]])
+        with open(args.output, 'w') as handle:
+            for output_line in read_annovar_file(args.input, meta, args.protocol):
+                handle.write(output_line+"\n")
