@@ -50,8 +50,8 @@ class model:
                 np.array(hot_spots['contig']), np.array(hot_spots['Position']))
             for index,hot_spot in hot_spots.iterrows():
                 if np.size(np.where(self.genomic_coord_x==hot_spot['genomic_coord_x'])) > 0:
-                    print('Using user provided probabilities for cancer hot spots:')
-                    print(hot_spot['Chromosome'] + ' ' + hot_spot['Position'])
+                    du.log_progress('Using user provided probabilities for cancer hot spots:')
+                    du.log_progress(hot_spot['Chromosome'] + ' ' + hot_spot['Position'])
                     self.p_somatic[np.where(self.genomic_coord_x==hot_spot['genomic_coord_x'])] = hot_spot['Probability']
 
         # parameter
@@ -87,9 +87,12 @@ class model:
 
     def generate_conditional_ps(self):
         # p(TiN|Somatic) and p(TiN|Germline)
+        total_tin = len(self.TiN_range)
+        du.log_progress(f'Generating conditional probabilities for {self.number_of_sites} sites across {len(self.af)} AF bins and {total_tin} TiN levels...')
         t_het_direction = np.ones([self.number_of_sites, len(self.af)])
         t_het_direction[:, 0:np.int(np.round(np.true_divide(len(self.af), 2)))] = -1
         self.afexp = np.repeat(np.expand_dims(self.af, 1), self.number_of_sites, axis=1).T
+        du.log_progress('  -> Computing tumor allele fraction beta CDF weights (t_af_w)...')
         t_af_w = beta._cdf(self.afexp, np.expand_dims(self.t_alt_count + 1, 1),
                            np.expand_dims(self.t_ref_count + 1, 1)) - beta._cdf(self.afexp - 0.005,
                                                                                 np.expand_dims(self.t_alt_count + 1, 1),
@@ -115,10 +118,13 @@ class model:
                                       self.n_depth[:, np.newaxis] - n_het_ac_given_tin + 1) -
                             beta._cdf(np.expand_dims(self.normal_f[:], 1), n_het_ac_given_tin + 1,
                                       self.n_depth[:, np.newaxis] - n_het_ac_given_tin + 1), t_af_w), axis=1)
+            if (TiN_idx + 1) % 10 == 0 or (TiN_idx + 1) == total_tin or TiN_idx == 0:
+                du.log_progress(f'  -> SSNV conditional probability progress: TiN step {TiN_idx + 1}/{total_tin} (TiN = {TiN:.2f})')
         self.p_artifact = beta._cdf(self.normal_f + .01, self.t_alt_count + 1, self.t_ref_count + 1) - beta._cdf(
             self.normal_f, self.t_alt_count + 1, self.t_ref_count + 1)
         self.p_TiN_given_G = np.multiply(1 - self.p_artifact[:, np.newaxis], self.p_TiN_given_het) + np.multiply(
             self.p_artifact[:, np.newaxis], 1 - self.p_TiN_given_het)
+        du.log_progress('Finished generating conditional probabilities.')
 
     def expectation_of_z_given_TiN(self):
         # E step
@@ -135,18 +141,18 @@ class model:
 
     def perform_inference(self):
         # perform EM procedure over
-        print('pre-processing SSNV data')
+        du.log_progress(f'Pre-processing SSNV data ({self.number_of_sites} candidate sites, {np.sum(self.candidate_sites)} passing depth/AF filters)...')
         self.generate_conditional_ps()
         TiN_last = []
         iteration = 0
-        print('initialized TiN to 0')
+        du.log_progress('Initialized TiN to 0; starting EM iterations...')
         while self.TiN != TiN_last and iteration <= 100:
             iteration += 1
             TiN_last = self.TiN
             self.expectation_of_z_given_TiN()
             self.maximize_TiN_likelihood()
-            print('TiN inference after ' + str(iteration) + ' iterations = ' + str(self.TiN_range[self.TiN]))
-        print('SSNV based TiN estimate converged: TiN = ' + str(self.TiN_range[self.TiN]) + ' based on ' + str(np.sum(self.candidate_sites)) + ' sites')
+            du.log_progress('TiN inference after ' + str(iteration) + ' iterations = ' + str(self.TiN_range[self.TiN]))
+        du.log_progress('SSNV based TiN estimate converged: TiN = ' + str(self.TiN_range[self.TiN]) + ' based on ' + str(np.sum(self.candidate_sites)) + ' sites')
         self.TiN = self.TiN_range[self.TiN]
 
         posterior = np.exp(self.TiN_likelihood - np.nanmax(self.TiN_likelihood))

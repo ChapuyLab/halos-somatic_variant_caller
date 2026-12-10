@@ -25,29 +25,11 @@ rule all:
         expand(wrkdir / str(output_prefix + "{ifrescue}.vcf"), ifrescue=expander),
         wrkdir / str(output_prefix + "_filtered.vcf.idx"),
         wrkdir / str(output_prefix + "_filtered.vcf.filteringStats.tsv"),
-        # # wrkdir / str(output_prefix + ".crosscheck_metrics") if normal else [],
-        # expand(
-        #     wrkdir / str(output_prefix + "{ifrescue}.avinput.hg19_multianno.txt"),
-        #     ifrescue=expander,
-        # )
-        # if run_annovar
-        # else [],
-        # expand(
-        #     wrkdir / str(output_prefix + "{ifrescue}.avinput.hg19_multianno.maf"),
-        #     ifrescue=expander,
-        # )
-        # if run_annovar
-        # else [
-        #     expand(
-        #         wrkdir / str(output_prefix + "{ifrescue}.maf"),
-        #     )
-        # ],
-        # expand(
-        #     wrkdir / "blat" / str(output_prefix + "_{group}.maf"),
-        #     group=["passed", "rejected", "all"],
-        # )
-        # if stepper
-        # else [],
-        # wrkdir / "alignments" / (tumour + "_insert-size.txt")
-        # if "insertSize" not in config
-        # else [],
+        wrkdir / str(output_prefix + ".crosscheck_metrics")
+        if normal and not fake_normal
+        else [],
+        # Have disabled DeTiN or tOnly as they require that cnv pipeline has been run hence running
+        # running blat filter or annovar would be redundent; a thought would be to have blatFilter run on
+        # complete set of mutations including not PASS mutations but for WGS data this might take ages
+        # Even when parallelising it: OPEN AN ISSUE on github for now
+        # Keeping the files in the scripts folder

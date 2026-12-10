@@ -1,136 +1,141 @@
-def is_member(a, b):
-    # based on the matlab is_member function
-    # code from stackoverflow user Joe Kington
-    bind = {}
-    for i, elt in enumerate(b):
-        if elt not in bind:
-            bind[elt] = i
-    return [bind.get(itm, np.nan) for itm in a]
-
-def formatMutect2Output(vcf):
-    indel_type='mutect2'
-    content = []
-    if vcf[-2:] == 'gz':
-        with gzip.open(vcf, 'r') as f:
-            content = f.readlines()
-    else:
-        with open(vcf) as f:
-            content = f.readlines()
-
-    cols_type = {0: str}
-    for line in content:
-        if line[0] == '#' and line[1] != '#':
-            headerline = line.split('\t')
-            break
-    indel_table = pd.read_csv(vcf, sep='\t', comment='#', header=None, low_memory=False, dtype=cols_type)
-    # CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	TUMOR	NORMAL
-    normal_sample = 'normal'
-    tumor_sample = 'tumor'
-    for line in content:
-        if line[0:15] == '##normal_sample':
-            normal_sample = line.split('=')[1][0:-1]
-        if line[0:14] == '##tumor_sample':
-            tumor_sample = line.split('=')[1][0:-1]
-    if tumor_sample == 'tumor' and normal_sample == 'normal':
-        indel_table.rename(
-            columns={0: 'contig', 1: 'position', 2: 'ID', 3: 'ref_allele', 4: 'alt_allele', 5: 'QUAL', 7: 'INFO', 8: 'format',
-                     6: 'filter', 9: 'tumor', 10: 'normal'},
-            inplace=True)
-    else:
-        if tumor_sample == headerline[9]:
-            indel_table.rename(
-                    columns={0: 'contig', 1: 'position', 2: 'ID', 3: 'ref_allele', 4: 'alt_allele', 5: 'QUAL', 7: 'INFO', 8: 'format',
-                     6: 'filter', 9: 'tumor', 10: 'normal'},
-                    inplace=True)
-        elif tumor_sample == headerline[10][0:-1]:
-            indel_table.rename(
-                columns={0: 'contig', 1: 'position', 2: 'ID', 3: 'ref_allele', 4: 'alt_allele', 5: 'QUAL', 7: 'INFO', 8: 'format',
-                         6: 'filter', 9: 'normal', 10: 'tumor'},
-                inplace=True)
-        else:
-            raise Exception('failed to read MuTect 2 indels VCF')
-    counts_format = indel_table['format'][0].split(':')
-    depth_ix = counts_format.index('AD')
-    indel_table = indel_table[np.isfinite(is_member(indel_table['filter'], ['PASS', 'normal_artifact']))]
-    indel_table.reset_index(inplace=True, drop=True)
-
-
-    # parsing format line and file to determine required alt and ref columns
-    # we use "tier 1" read counts for varaints
-    n_depth = np.zeros([len(indel_table), 1])
-    n_alt_count = np.zeros([len(indel_table), 1])
-    n_ref_count = np.zeros([len(indel_table), 1])
-
-    t_depth = np.zeros([len(indel_table), 1])
-    t_alt_count = np.zeros([len(indel_table), 1])
-    t_ref_count = np.zeros([len(indel_table), 1])
-    t_lod=np.zeros([len(indel_table), 1])
-
-    for index, row in indel_table.iterrows():
-        spl_n = row['normal'].split(':')
-        spl_t = row['tumor'].split(':')
-        n_alt_count[index] = int(spl_n[depth_ix].split(',')[1])
-        n_ref_count[index] = int(spl_n[depth_ix].split(',')[0])
-        n_depth[index] = n_alt_count[index]+n_ref_count[index]
-        t_alt_count[index] = int(spl_t[depth_ix].split(',')[1])
-        t_ref_count[index] = int(spl_t[depth_ix].split(',')[0])
-        t_depth[index] = t_alt_count[index] + t_ref_count[index]
-        info_dict=dict()
-        for info in row.INFO.split(';'):
-            if '=' in info:
-                info_dict[info.split('=')[0]]=info.split('=')[1]
-
-        t_lod[index]=info_dict['TLOD']
-
-    # print(normal_sample)
-
-
-    indel_table['t_depth'] = t_alt_count + t_ref_count
-    indel_table['t_alt_count'] = t_alt_count
-    indel_table['t_ref_count'] = t_ref_count
-
-    indel_table['n_depth'] = n_alt_count + n_ref_count
-    indel_table['n_alt_count'] = n_alt_count
-    indel_table['n_ref_count'] = n_ref_count
-    indel_table.reset_index(inplace=True, drop=True)
-    indel_table['failure_reasons']=indel_table['filter'].apply(lambda x: x if x!='PASS' else '')
-    indel_table['judgement']=indel_table['filter'].apply(lambda x: 'KEEP' if x=='PASS' else 'REJECT')
-    indel_table['tumor_name']=tumor_sample
-    indel_table['normal_name']=normal_sample
-    indel_table['t_lod']=t_lod
-
-
-    # annotate with acs data
-    return indel_table
-
 import argparse
-import pandas as pd
-import numpy as np
 import gzip
 
+OUTPUT_COLUMNS = [
+    'contig', 'position',
+    'n_alt_count',
+    'n_ref_count',
+    't_alt_count',
+    't_ref_count',
+    'failure_reasons', 'judgement', 't_lod', 'tumor_name', 'normal_name', 'ref_allele', 'alt_allele'
+]
 
-# parser = argparse.ArgumentParser(
-#     prog='vcf2callstats',
-#     description='',
-#     epilog=''
-# )
+def _open_vcf(vcf_path):
+    if str(vcf_path).endswith('.gz'):
+        return gzip.open(vcf_path, 'rt')
+    return open(vcf_path, 'rt')
 
-# parser.add_argument('input_vcf')           # positional argument
-# parser.add_argument('output_vcf')      # option that takes a value
+def stream_vcf_to_callstats(input_vcf, output_vcf):
+    normal_sample = None
+    tumor_sample = None
+    headerline = None
+    tumor_col_idx = None
+    normal_col_idx = None
+    depth_ix = None
 
-# args=parser.parse_args()
+    with _open_vcf(input_vcf) as fin, open(output_vcf, 'wt') as fout:
+        fout.write('\t'.join(OUTPUT_COLUMNS) + '\n')
 
-# print(args.input_vcf)
-# print(args.output_vcf)
+        for line in fin:
+            if line.startswith('##'):
+                if line.startswith('##normal_sample='):
+                    normal_sample = line.rstrip('\r\n').split('=', 1)[1]
+                elif line.startswith('##tumor_sample='):
+                    tumor_sample = line.rstrip('\r\n').split('=', 1)[1]
+                continue
 
+            if line.startswith('#CHROM') or line.startswith('#'):
+                headerline = line.rstrip('\r\n').split('\t')
+                samples = headerline[9:]
+                if not tumor_sample or not normal_sample:
+                    if len(samples) >= 2:
+                        for s in samples:
+                            if ('tumor' in s.lower() or 'tumour' in s.lower()) and not tumor_sample:
+                                tumor_sample = s
+                            elif ('normal' in s.lower() or 'blood' in s.lower() or 'germline' in s.lower()) and not normal_sample:
+                                normal_sample = s
+                        if not tumor_sample and not normal_sample:
+                            tumor_sample, normal_sample = samples[0], samples[1]
+                        elif not tumor_sample:
+                            tumor_sample = [s for s in samples if s != normal_sample][0]
+                        elif not normal_sample:
+                            normal_sample = [s for s in samples if s != tumor_sample][0]
 
-formatMutect2Output(snakemake.input['vcf'])[
-    [
-        'contig','position',
-        'n_alt_count',
-        'n_ref_count',
-        't_alt_count',
-        't_ref_count',
-        'failure_reasons','judgement', 't_lod', 'tumor_name', 'normal_name', 'ref_allele', 'alt_allele'
-    ]
-].to_csv(snakemake.output['callstats'], sep='\t' , index=False)
+                if tumor_sample in headerline and normal_sample in headerline:
+                    tumor_col_idx = headerline.index(tumor_sample)
+                    normal_col_idx = headerline.index(normal_sample)
+                else:
+                    raise ValueError(f"Could not locate tumor ('{tumor_sample}') and normal ('{normal_sample}') columns in VCF header: {headerline}")
+                continue
+
+            parts = line.rstrip('\r\n').split('\t')
+            if len(parts) < 11:
+                continue
+
+            flt = parts[6]
+            if flt != 'PASS' and flt != 'normal_artifact':
+                continue
+
+            if depth_ix is None:
+                counts_format = parts[8].split(':')
+                depth_ix = counts_format.index('AD')
+
+            spl_t = parts[tumor_col_idx].split(':')
+            spl_n = parts[normal_col_idx].split(':')
+
+            n_ad = spl_n[depth_ix].split(',')
+            t_ad = spl_t[depth_ix].split(',')
+
+            n_ref_count = float(int(n_ad[0]))
+            n_alt_count = float(int(n_ad[1]))
+            t_ref_count = float(int(t_ad[0]))
+            t_alt_count = float(int(t_ad[1]))
+
+            t_lod_val = 0.0
+            for info in parts[7].split(';'):
+                if info.startswith('TLOD='):
+                    t_lod_val = float(info.split('=', 1)[1].split(',')[0])
+                    break
+
+            failure_reasons = flt if flt != 'PASS' else ''
+            judgement = 'KEEP' if flt == 'PASS' else 'REJECT'
+
+            row_out = [
+                parts[0],
+                parts[1],
+                str(n_alt_count),
+                str(n_ref_count),
+                str(t_alt_count),
+                str(t_ref_count),
+                failure_reasons,
+                judgement,
+                str(t_lod_val),
+                tumor_sample,
+                normal_sample,
+                parts[3],
+                parts[4]
+            ]
+            fout.write('\t'.join(row_out) + '\n')
+
+def formatMutect2Output(vcf):
+    import tempfile
+    import os
+    import pandas as pd
+    with tempfile.NamedTemporaryFile(mode='w+', delete=False, suffix='.callstats') as tmp:
+        tmp_path = tmp.name
+    try:
+        stream_vcf_to_callstats(vcf, tmp_path)
+        return pd.read_csv(tmp_path, sep='\t', dtype={'contig': str, 'failure_reasons': str}, keep_default_na=False)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+if __name__ == '__main__':
+    if 'snakemake' in globals():
+        in_vcf = snakemake.input['vcf']
+        out_vcf = snakemake.output['callstats']
+    else:
+        parser = argparse.ArgumentParser(
+            prog='vcf2callstats',
+            description='',
+            epilog=''
+        )
+        parser.add_argument('input_vcf')
+        parser.add_argument('output_vcf')
+        args = parser.parse_args()
+        in_vcf = args.input_vcf
+        out_vcf = args.output_vcf
+
+    print(in_vcf)
+    print(out_vcf)
+    stream_vcf_to_callstats(in_vcf, out_vcf)
