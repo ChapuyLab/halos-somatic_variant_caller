@@ -1,5 +1,6 @@
 import numpy as np
 import sys
+import time
 from scipy.stats import beta
 from scipy.stats import fisher_exact
 from itertools import compress
@@ -13,6 +14,12 @@ import matplotlib.pyplot as plt
 from scipy.special import gammaln
 
 random.seed(1)
+
+
+def log_progress(msg):
+    timestamp = time.strftime('%Y-%m-%d %H:%M:%S')
+    print(f'[deTiN {timestamp}] {msg}', flush=True)
+
 
 def beta_binomial_pdf(x,n,a,b):
     x = x.reshape(-1,1)
@@ -51,6 +58,8 @@ def chr2num(chr):
 
 
 def remove_sites_near_centromere_and_telomeres(het_table):
+    n_before = len(het_table)
+    log_progress(f'Filtering centromere/telomere proximal sites from {n_before} het sites...')
     positions = het_table['genomic_coord_x']
     centromere_positions = [125000001, 1718373143, 1720573143, 1867507890,
                             1869607890, 1984214406, 1986714406, 2101066301,
@@ -78,6 +87,7 @@ def remove_sites_near_centromere_and_telomeres(het_table):
     distance_telomere = np.min(distance_telomere, axis=1)
     het_table = het_table[np.logical_and(distance_centromere > 5000000, distance_telomere > 5000000)]
     het_table.reset_index(inplace=True, drop=True)
+    log_progress(f'Retained {len(het_table)}/{n_before} het sites after centromere/telomere filter.')
     return het_table
 
 
@@ -88,9 +98,12 @@ def filter_hets_based_on_coverage(het_table, depth = 10):
 
 
 def filter_segments_based_on_size_f_and_tau(seg_table, aSCNA_thresh, n_probes = 200):
+    n_before = len(seg_table)
+    log_progress(f'Filtering {n_before} CN segments by f < {0.5 - aSCNA_thresh:.3f}, n_probes > {n_probes}, tau > 0...')
     seg_table = seg_table[np.logical_and.reduce(np.array([np.array(seg_table['f']) < 0.5 - aSCNA_thresh,
                                                           seg_table['n_probes'] > n_probes, seg_table['tau'] > 0]))]
     seg_table.reset_index(inplace=True, drop=True)
+    log_progress(f'Retained {len(seg_table)}/{n_before} CN segments after size/f/tau filtering.')
     return seg_table
 
 def alternate_file_headers():
@@ -124,6 +137,8 @@ def read_file_header(text_file):
 
 def identify_aSCNAs(seg_table, het_table, aSCNA_thresh = 0.1, n_snps = 20, var_thresh = 0.025):
     # identify aSCNAs based on minor allele fraction of segments
+    total_segs = len(seg_table)
+    log_progress(f'Identifying aSCNAs across {total_segs} segments using {len(het_table)} balanced het sites...')
     mu_af_n = np.mean(het_table['AF_N'])
     f_detin = np.zeros([len(seg_table), 1])
     f_variance = np.zeros([len(seg_table), 1])
@@ -157,7 +172,7 @@ def identify_aSCNAs(seg_table, het_table, aSCNA_thresh = 0.1, n_snps = 20, var_t
     if any((seg_table['fishers_p_convergent_seg'] * len(seg_table)) < 0.05):
         segs = (seg_table['fishers_p_convergent_seg'] * len(seg_table)) < 0.05
         ix = list(compress(range(len(segs)), segs))
-        print('identified convergent aSCNA in normal on chromosomes:' + str(np.unique(seg_table['Chromosome'][ix] + 1)))
+        log_progress('identified convergent aSCNA in normal on chromosomes:' + str(np.unique(seg_table['Chromosome'][ix] + 1)))
         convergent_segs = seg_table[seg_table['fishers_p_convergent_seg'] * len(seg_table) <= 0.05]
     else:
         convergent_segs = None
@@ -167,13 +182,17 @@ def identify_aSCNAs(seg_table, het_table, aSCNA_thresh = 0.1, n_snps = 20, var_t
                                         seg_table['n_snps_below_mu'] > thresh_snps,
                                         seg_table['f_detin'] <= 0.5 - aSCNA_thresh,
                                         seg_table['f_variance'] < var_thresh]))]
+    log_progress(f'Identified {len(aSCNAs)}/{total_segs} valid aSCNA segments.')
     return aSCNAs,convergent_segs
 
 
 def ensure_balanced_hets(seg_table, het_table):
+    total_segs = len(seg_table)
+    log_progress(f'Ensuring balanced het sites across {total_segs} segments ({len(het_table)} input het sites)...')
     seg_table['aSCNA'] = np.zeros([len(seg_table), 1])
     aSCNA_hets = []
-    for seg_id, seg in seg_table.iterrows():
+    step = max(1, total_segs // 5)
+    for idx_num, (seg_id, seg) in enumerate(seg_table.iterrows(), 1):
         seg_hets = het_table[het_table['seg_id'] == seg_id]
         if np.sum(seg_hets['d'] == -1) > 10 and np.sum(seg_hets['d'] == 1) > 10:
             if sum(seg_hets['AF_T'] > 0.5) < sum(seg_hets['AF_T'] <= 0.5):
@@ -194,6 +213,11 @@ def ensure_balanced_hets(seg_table, het_table):
             else:
                 aSCNA_hets = pd.concat([aSCNA_hets, seg_hets])
                 aSCNA_hets.reset_index(inplace=True, drop=True)
+        if idx_num % step == 0 or idx_num == total_segs:
+            n_cur = len(aSCNA_hets) if isinstance(aSCNA_hets, pd.DataFrame) else 0
+            log_progress(f'  -> Balanced hets progress: segment {idx_num}/{total_segs} (accumulated {n_cur} balanced het sites)')
+    n_final = len(aSCNA_hets) if isinstance(aSCNA_hets, pd.DataFrame) else 0
+    log_progress(f'Finished balancing het sites: {n_final} total balanced het sites retained.')
     return aSCNA_hets
 
 
@@ -250,7 +274,7 @@ def plot_aSCNA_het_data(do):
     normal_af = ax.plot(do.ascna_based_model.hets['genomic_coord_x'], do.ascna_based_model.hets['AF_N'], c=[1, 0, 0], marker='.',
             ls='None', ms=5)
     fig.set_dpi(300)
-    chrs = hg19_to_linear_positions(np.linspace(0, 23, 24), np.ones([23]))
+    chrs = hg19_to_linear_positions(np.arange(0, 25), np.zeros(25))
     for c in chrs:
         ax.plot([c, c], [0, 1], 'k--')
     plt.legend(handles=[tumor_af[0], normal_af[0]],labels=['Tumor', 'Normal'])
@@ -326,6 +350,7 @@ def plot_SSNVs(do):
 
 def select_candidate_mutations(call_stats_table, exac_db_file):
     # filter sites in call stats table to those only rejected for presence in the normal
+    log_progress(f'Selecting candidate mutations from {len(call_stats_table)} call_stats entries...')
     failure_reasons = np.array(call_stats_table['failure_reasons'])
 
     candidate_sites = call_stats_table[np.logical_or.reduce(np.array([np.array(call_stats_table['judgement']) == 'KEEP',
@@ -336,9 +361,11 @@ def select_candidate_mutations(call_stats_table, exac_db_file):
     candidate_sites['t_depth'] = candidate_sites['t_alt_count'] + candidate_sites['t_ref_count']
     candidate_sites['n_depth'] = candidate_sites['n_alt_count'] + candidate_sites['n_ref_count']
     candidate_sites.reset_index(inplace=True, drop=True)
+    log_progress(f'Found {len(candidate_sites)} candidate mutations before ExAC filtering.')
     candidate_sites = remove_exac_sites_from_call_stats(candidate_sites, exac_db_file)
 
     candidate_sites.reset_index(inplace=True, drop=True)
+    log_progress(f'Final candidate mutation count: {len(candidate_sites)}')
     return candidate_sites
 
 
@@ -387,7 +414,7 @@ def fix_het_file_header(het_file):
                     idx_replace = np.where(np.isfinite(is_member(headers['alternate_headers_position'], het_file.columns)))
                     het_file.rename(columns={headers['alternate_headers_position'][idx_replace[0][0]]: 'POSITION'}, inplace=True)
                     print('changing header of het file from ' + headers['alternate_headers_position'][
-                        idx_replace[0][0]] + ' to POSITION')
+                        idx_replace[0][0]] + ' to POSITION', flush=True)
 
             if required_headers[i] == 'CONTIG':
                 if np.sum(np.isfinite(is_member(headers['alternate_headers_chromosome'], het_file.columns))) == 0 or np.sum(
@@ -398,7 +425,7 @@ def fix_het_file_header(het_file):
                     idx_replace = np.where(np.isfinite(is_member(headers['alternate_headers_chromosome'], het_file.columns)))
                     het_file.rename(columns={headers['alternate_headers_chromosome'][idx_replace[0][0]]: 'CONTIG'}, inplace=True)
                     print('changing header of het file from ' + headers['alternate_headers_chromosome'][
-                        idx_replace[0][0]] + ' to CONTIG')
+                        idx_replace[0][0]] + ' to CONTIG', flush=True)
 
             if required_headers[i] == 'ALT_COUNT':
                 if np.sum(np.isfinite(is_member(headers['alternate_headers_alt_count'], het_file.columns))) == 0 or np.sum(
@@ -409,7 +436,7 @@ def fix_het_file_header(het_file):
                     idx_replace = np.where(np.isfinite(is_member(headers['alternate_headers_alt_count'], het_file.columns)))
                     het_file.rename(columns={headers['alternate_headers_alt_count'][idx_replace[0][0]]: 'ALT_COUNT'}, inplace=True)
                     print('changing header of het file from ' + headers['alternate_headers_alt_count'][
-                        idx_replace[0][0]] + ' to ALT_COUNT')
+                        idx_replace[0][0]] + ' to ALT_COUNT', flush=True)
 
             if required_headers[i] == 'REF_COUNT':
                 if np.sum(np.isfinite(is_member(headers['alternate_headers_ref_count'], het_file.columns))) == 0 or np.sum(
@@ -420,7 +447,7 @@ def fix_het_file_header(het_file):
                     idx_replace = np.where(np.isfinite(is_member(headers['alternate_headers_ref_count'], het_file.columns)))
                     het_file.rename(columns={headers['alternate_headers_ref_count'][idx_replace[0][0]]: 'REF_COUNT'}, inplace=True)
                     print('changing header of het file from ' + headers['alternate_headers_ref_count'][
-                        idx_replace[0][0]] + ' to REF_COUNT')
+                        idx_replace[0][0]] + ' to REF_COUNT', flush=True)
 
         return het_file
 
@@ -447,7 +474,7 @@ def fix_seg_file_header(seg_file):
                     seg_file.rename(columns={headers['alternate_headers_start_position'][idx_replace[0][0]]: 'Start.bp'},
                                     inplace=True)
                     print('changing header of seg file from ' + headers['alternate_headers_start_position'][
-                        idx_replace[0][0]] + ' to Start.bp')
+                        idx_replace[0][0]] + ' to Start.bp', flush=True)
 
             if required_headers[i] == 'End.bp':
                 if np.sum(np.isfinite(is_member(headers['alternate_headers_end_position'], seg_file.columns))) == 0 or np.sum(
@@ -457,7 +484,7 @@ def fix_seg_file_header(seg_file):
                     idx_replace = np.where(np.isfinite(is_member(headers['alternate_headers_end_position'], seg_file.columns)))
                     seg_file.rename(columns={headers['alternate_headers_end_position'][idx_replace[0][0]]: 'End.bp'}, inplace=True)
                     print('changing header of seg file from ' + headers['alternate_headers_end_position'][
-                        idx_replace[0][0]] + ' to End.bp')
+                        idx_replace[0][0]] + ' to End.bp', flush=True)
 
             if required_headers[i] == 'Chromosome':
                 if np.sum(np.isfinite(is_member(headers['alternate_headers_chromosome'], seg_file.columns))) == 0 or np.sum(
@@ -469,7 +496,7 @@ def fix_seg_file_header(seg_file):
                     seg_file.rename(columns={headers['alternate_headers_chromosome'][idx_replace[0][0]]: 'Chromosome'},
                                     inplace=True)
                     print('changing header of seg file from ' + headers['alternate_headers_chromosome'][
-                        idx_replace[0][0]] + ' to Chromosome')
+                        idx_replace[0][0]] + ' to Chromosome', flush=True)
 
             if required_headers[i] == 'f':
                 if np.sum(np.isfinite(is_member(headers['alternate_headers_f'], seg_file.columns))) == 0 or np.sum(
@@ -479,7 +506,7 @@ def fix_seg_file_header(seg_file):
                 else:
                     idx_replace = np.where(np.isfinite(is_member(headers['alternate_headers_f'], seg_file.columns)))
                     seg_file.rename(columns={headers['alternate_headers_f'][idx_replace[0][0]]: 'f'}, inplace=True)
-                    print('changing header of seg file from ' + headers['alternate_headers_f'][idx_replace[0][0]] + ' to f')
+                    print('changing header of seg file from ' + headers['alternate_headers_f'][idx_replace[0][0]] + ' to f', flush=True)
 
             if required_headers[i] == 'tau':
                 if np.sum(np.isfinite(is_member(headers['alternate_headers_tau'], seg_file.columns))) == 0 or np.sum(
@@ -490,9 +517,9 @@ def fix_seg_file_header(seg_file):
                     idx_replace = np.where(np.isfinite(is_member(headers['alternate_headers_tau'], seg_file.columns)))
                     seg_file.rename(columns={headers['alternate_headers_tau'][idx_replace[0][0]]: 'tau'}, inplace=True)
                     if headers['alternate_headers_tau'][idx_replace[0][0]] == 'LOG2_COPY_RATIO_POSTERIOR_50':
-                        print('transforming log2 data tau column to 2 centered: 2^(CNratio)+1')
+                        print('transforming log2 data tau column to 2 centered: 2^(CNratio)+1', flush=True)
                         seg_file['tau'] = np.power(2,seg_file['tau'])+1
-                    print('changing header of seg file from ' + headers['alternate_headers_tau'][idx_replace[0][0]] + ' to tau')
+                    print('changing header of seg file from ' + headers['alternate_headers_tau'][idx_replace[0][0]] + ' to tau', flush=True)
             if required_headers[i] == 'n_probes':
                 if np.sum(np.isfinite(is_member(headers['alternate_headers_n_probes'], seg_file.columns))) == 0 or np.sum(
                         np.isfinite(is_member(headers['alternate_headers_n_probes'], seg_file.columns))) > 1:
@@ -501,13 +528,13 @@ def fix_seg_file_header(seg_file):
                 else:
                     idx_replace = np.where(np.isfinite(is_member(headers['alternate_headers_n_probes'], seg_file.columns)))
                     seg_file.rename(columns={headers['alternate_headers_n_probes'][idx_replace[0][0]]: 'n_probes'}, inplace=True)
-                    print('changing header of seg file from ' + headers['alternate_headers_n_probes'][idx_replace[0][0]] + ' to n_probes')
+                    print('changing header of seg file from ' + headers['alternate_headers_n_probes'][idx_replace[0][0]] + ' to n_probes', flush=True)
 
         return seg_file
 
 
 def read_indel_vcf(vcf,seg_table,indel_type):
-
+    log_progress(f'Reading indel VCF ({indel_type}): {vcf}')
     content = []
     if vcf[-2:] == 'gz':
         with gzip.open(vcf, 'r') as f:
@@ -560,7 +587,7 @@ def read_indel_vcf(vcf,seg_table,indel_type):
                              6: 'filter', 9: 'normal', 10: 'tumor'},
                     inplace=True)
             else:
-                print('failed to read MuTect 2 indels VCF')
+                print('failed to read MuTect 2 indels VCF', flush=True)
                 sys.exit()
         counts_format = indel_table['format'][0].split(':')
         depth_ix = counts_format.index('AD')
@@ -583,6 +610,8 @@ def read_indel_vcf(vcf,seg_table,indel_type):
 
     # parsing format line and file to determine required alt and ref columns
     # we use "tier 1" read counts for varaints
+    total_indels = len(indel_table)
+    log_progress(f'Parsing read counts for {total_indels} filtered VCF records...')
     n_depth = np.zeros([len(indel_table), 1])
     n_alt_count = np.zeros([len(indel_table), 1])
     n_ref_count = np.zeros([len(indel_table), 1])
@@ -591,7 +620,8 @@ def read_indel_vcf(vcf,seg_table,indel_type):
     t_alt_count = np.zeros([len(indel_table), 1])
     t_ref_count = np.zeros([len(indel_table), 1])
 
-    for index, row in indel_table.iterrows():
+    step = max(1, total_indels // 10)
+    for count_idx, (index, row) in enumerate(indel_table.iterrows(), 1):
         spl_n = row['normal'].split(':')
         spl_t = row['tumor'].split(':')
         if indel_type.lower() == 'strelka':
@@ -615,6 +645,8 @@ def read_indel_vcf(vcf,seg_table,indel_type):
             t_depth[index] = np.sum([int(spl_t[i]) for i in total_depth_idx])
             t_alt_count[index] = np.sum([int(spl_t[i]) for i in alt_count_idx])
             t_ref_count[index] = t_depth[index] - t_alt_count[index]
+        if count_idx % step == 0 or count_idx == total_indels:
+            log_progress(f'  -> Indel VCF parsing progress: {count_idx}/{total_indels} ({100.0 * count_idx / total_indels:.0f}%)')
     if len(indel_table) == 0:
         indel_table = pd.DataFrame(index=[0],columns=['contig', 'position','ID','REF','ALT','QUAL','INFO','format', 'filter',headerline[9].lower(), headerline[10][0:-1].lower(),
                                                       't_depth','t_alt_count','t_ref_count','n_alt_count','n_depth','n_ref_count','tau','f_acs','Chromosome','genomic_coord_x'])
@@ -636,6 +668,7 @@ def read_indel_vcf(vcf,seg_table,indel_type):
         indel_table.reset_index(inplace=True, drop=True)
         indel_table['genomic_coord_x'] = hg19_to_linear_positions(indel_table['Chromosome'], indel_table['position'])
     # annotate with acs data
+        log_progress(f'Annotating {len(indel_table)} indel records across {len(seg_table)} CN segments...')
         f_acs = np.zeros([len(indel_table), 1]) + 0.5
         tau = np.zeros([len(indel_table), 1]) + 2
         for i, r in seg_table.iterrows():
@@ -646,16 +679,17 @@ def read_indel_vcf(vcf,seg_table,indel_type):
                                'genomic_coord_end'])] = r.tau + 0.001
         indel_table['tau'] = tau
         indel_table['f_acs'] = f_acs
+    log_progress(f'Finished preprocessing indel VCF ({len(indel_table)} records).')
     return indel_table
 
 def build_exac_pickle(exac_file):
     # create ExAC site dictionary from VCF file
     exac_site_info = {}
-    print('Filtering ExAC sites from candidate mutations')
+    print('Filtering ExAC sites from candidate mutations', flush=True)
     with gzip.open(exac_file, "rb") as vcf_file:
         for line_index, line in enumerate(vcf_file):
             if line_index % 10000 == 0:
-                print('processed ' + str(line_index) + ' ExAC sites')
+                print('processed ' + str(line_index) + ' ExAC sites', flush=True)
             spl = line.strip("\n").split("\t")
 
             # line is a comment
@@ -682,10 +716,14 @@ def build_exac_pickle(exac_file):
 
 def remove_exac_sites_from_call_stats(call_stats_table, exac_file):
     # use ExAC vcf to filter likely germline variants out of candidate sites
+    log_progress(f'Loading ExAC database from {exac_file}...')
     with open(exac_file, 'rb') as handle:
         exac_dict = pickle.load(handle)
         keep = np.ones_like(call_stats_table['position'], dtype=bool)
-    for index, row in call_stats_table.iterrows():
+    total_rows = len(call_stats_table)
+    log_progress(f'Loaded ExAC database ({len(exac_dict)} sites). Checking {total_rows} candidate sites...')
+    step = max(1, total_rows // 10)
+    for count_idx, (index, row) in enumerate(call_stats_table.iterrows(), 1):
         key = str(row['contig']) + '_' + str(row['position'])
         if row['judgement'] == 'REJECT':
             try:
@@ -694,4 +732,7 @@ def remove_exac_sites_from_call_stats(call_stats_table, exac_file):
                 keep[index] = False
             except KeyError:
                 pass
+        if count_idx % step == 0 or count_idx == total_rows:
+            log_progress(f'  -> ExAC filter progress: {count_idx}/{total_rows} ({100.0 * count_idx / total_rows:.0f}%)')
+    log_progress(f'ExAC filter complete: kept {np.sum(keep)}/{total_rows} candidate sites.')
     return call_stats_table[keep]

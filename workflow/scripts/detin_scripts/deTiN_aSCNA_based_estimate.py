@@ -51,6 +51,7 @@ class model:
         self.cluster_TiN_likelihoods = []
 
     def calculate_TiN_likelihood(self):
+        du.log_progress(f'Calculating aSCNA TiN likelihood across {self.n_hets} het sites, {self.n_segs} segments, and {len(self.af)} AF bins...')
         self.t_alt_count = np.expand_dims(self.hets['ALT_COUNT_T'].values,1)
         self.t_ref_count = np.expand_dims(self.hets['REF_COUNT_T'].values,1)
         self.afexp = np.repeat(np.expand_dims(self.af, 1), self.n_hets, axis=1).T
@@ -61,6 +62,7 @@ class model:
         self.n_alt_count = np.squeeze(self.hets['ALT_COUNT_N'].values)
         self.n_ref_count = np.squeeze(self.hets['REF_COUNT_N'].values)
         self.p_TiN = np.zeros([self.n_hets, self.resolution])
+        total_af = len(self.af)
         for i, f in enumerate(self.af):
             exp_f = self.mu_af_n + np.multiply(np.expand_dims(psi_t_af[:, i], 1), self.CN_ratio)
             exp_f[exp_f < 0] = 0
@@ -69,6 +71,9 @@ class model:
             b = (self.t_alt_count+self.t_ref_count) - a
             self.p_TiN += du.beta_binomial_pdf(self.n_alt_count,self.n_alt_count+self.n_ref_count,
                                            a+1,b+1) + t_af_w[:, i].reshape(-1,1)
+            if (i + 1) % 20 == 0 or (i + 1) == total_af or i == 0:
+                du.log_progress(f'  -> aSCNA beta-binomial likelihood progress: AF bin {i + 1}/{total_af} ({100.0 * (i + 1) / total_af:.0f}%)')
+        du.log_progress(f'Aggregating likelihoods and posteriors across {self.n_segs} aSCNA segments...')
         seg_var = np.zeros([self.n_segs, 1])
         TiN_MAP = np.zeros([self.n_segs, 1], dtype=int)
         TiN_ci_h = np.zeros([self.n_segs, 1], dtype=int)
@@ -99,6 +104,7 @@ class model:
         self.segs.loc[:,('TiN_ci_h')] = TiN_ci_h
         self.segs.loc[:, ('TiN_ci_l')] = TiN_ci_l
     def cluster_segments(self):
+        du.log_progress(f'Clustering {self.n_segs} aSCNA segments...')
         if self.n_segs >= 3:
             K = range(1, 4)
             N = len(self.hets['seg_id'])
@@ -152,14 +158,14 @@ class model:
 
     def perform_inference(self):
         # MAP estimation of TiN using copy number data
-        print('calculating aSCNA based TiN estimate using data from chromosomes: ' + str(
+        du.log_progress('Calculating aSCNA based TiN estimate using data from chromosomes: ' + str(
             np.unique(self.segs['Chromosome']) +1))
         # calculate likelihood function for TiN in each segment
         self.calculate_TiN_likelihood()
         # perform k-means clustering on TiN segment data
         self.cluster_segments()
         if np.max(self.cluster_assignment) > 0:
-            print('detected ' + str(np.max(self.cluster_assignment) + 1) + ' clusters')
+            du.log_progress('Detected ' + str(np.max(self.cluster_assignment) + 1) + ' clusters')
             self.cluster_TiN_likelihoods = [
                 np.sum(self.TiN_likelihood_matrix[self.cluster_assignment == mode_cluster, :], axis=0) for mode_cluster
                 in range(len(self.centroids))]
@@ -181,7 +187,7 @@ class model:
                 next(x[0] for x in
                      enumerate(np.cumsum(np.ma.masked_array(np.true_divide(posterior, np.nansum(posterior)))))
                      if x[1] > 0.975)]
-            print('aSCNA based TiN estimate from selected TiN cluster :  ' + str(self.TiN))
+            du.log_progress('aSCNA based TiN estimate from selected TiN cluster :  ' + str(self.TiN))
         else:
             self.TiN = self.TiN_range[np.nanargmax(np.sum(self.TiN_likelihood_matrix, axis=0))]
             self.TiN_likelihood = np.sum(self.TiN_likelihood_matrix, axis=0)
@@ -194,4 +200,4 @@ class model:
                 next(x[0] for x in
                      enumerate(np.cumsum(np.ma.masked_array(np.true_divide(posterior, np.nansum(posterior)))))
                      if x[1] > 0.975)]
-            print('aSCNA based TiN estimate: TiN =  ' + str(self.TiN))
+            du.log_progress('aSCNA based TiN estimate: TiN =  ' + str(self.TiN))
