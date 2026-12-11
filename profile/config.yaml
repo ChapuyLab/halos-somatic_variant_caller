@@ -1,3 +1,6 @@
+# =============================================================================
+# Mutect2 Pipeline Workflow Profile (`--workflow-profile profile/`)
+# =============================================================================
 jobs: 10
 latency-wait: 60
 reason: True
@@ -5,6 +8,16 @@ keep-going: True
 printshellcmds: True
 rerun-incomplete: True
 restart-times: 2
+
+# Job grouping: connected rules sharing a `group:` directive (`contamination`,
+# `merge_and_filter`, `intervals`, `fingerprint`, `mutect`) are automatically
+# submitted as grouped cluster jobs (compatible with
+# `/home/sahays/snakemake/eils-smk-profile-v0.1/`).
+# Optional `group-components` (Snakemake v7 YAML list syntax) packs flat
+# parallel `mutect` scatter intervals onto a single node (e.g., `mutect=2` for
+# WES or `mutect=4` / `mutect=8` for 80-scatter WGS).
+# group-components:
+#   - mutect=4
 
 # Slurm default resources (Uncomment and modify for your cluster)
 default-resources:

@@ -1,35 +1,50 @@
-genome: <path2referece fasta>
+# =============================================================================
+# ChapuyLab Mutect2 Somatic Variant Calling Pipeline Configuration Template
+# =============================================================================
+
+# --- Reference Genome & GATK Resources ---
+genome: <path to reference fasta>
 common_biallelic: <path to small_exac_common_3.vcf>
-germline: <path to germline mutations example af-only-gnomad.raw.sites.vcf>
-haplotypemap: <path to haplotype map>
-pon: <path to panel of normals>
-pkl_detin: <path to pickle file as described in the DeTiN github page>
+germline: <path to germline resource e.g. af-only-gnomad.raw.sites.vcf>
+pon: <path to panel of normals VCF (optional; strongly recommended for tumor-only/FFPE)>
+haplotypemap: <path to haplotype map (required only for matched tumor-normal mode)>
 
+# --- Calling Mode & Interval Settings ---
+# Mode 1 — Targeted / WES: provide `target_file` (default scatter_count=2, interval_padding=100)
+target_file: <path to WES/panel baits BED (omit or leave empty for WGS)>
+interval_padding: 100              # bp padding for WES/coding SplitIntervals (set 0 for pre-padded BEDs)
+# scatter_count: 2                 # optional override (min 2; auto-defaults to 2 for WES/coding, 80 for full WGS)
 
-target_file: <if WES or panel data the target file in bed format>
-interval_folder: <only for WGS use the intervals provided by Broad please download this from gatk-leagacy-bundles>
+# Mode 2 — WGS Coding-Only (fast turnaround): leave `target_file` empty, set `wgs_coding_only: true`,
+# and point `gencode19_coding_bed` to a GENCODE v19 CDS/coding BED matching your reference contig names
+wgs_coding_only: false
+# gencode19_coding_bed: <path to GENCODE v19 coding regions BED or interval_list>
 
-metadata: <deprecated, kept for backcompatibility>
+# Mode 3 — Full WGS: leave `target_file` empty and `wgs_coding_only: false`
+# Uses Broad's pre-built scatter-80 `interval_folder` if set, otherwise GATK SplitIntervals (80 scatters)
+interval_folder: <path to Broad scatter-80 intervals folder (optional; full WGS only)>
+# wgs_interval_bed: <optional WGS interval BED when not using interval_folder>
+
+# --- Directories & Sample Information ---
 workdir: <base working directory absolute path>
-logdir: <base logging directory absolute path>
+logdir: <base logging directory path (relative paths resolve under workdir)>
 
 pid: <patient id>
-normal_sample: <normal sample id optional>
-rg_normal: <read group for normal sample optional>
-normal_bam_file: <absolute path to the normal bam file>
-
 tumour_sample: <tumour sample id>
-rg_tumour: <read group for tumor optional>
-tumour_bam_file: <absolute path to the tumour bam file>
+tumour_bam_file: <absolute path to tumour BAM/CRAM>
 
+# Optional matched normal (omit or leave empty for tumor-only mode)
+normal_sample: <normal sample id (optional)>
+rg_normal: <normal BAM @RG SM tag from gatk GetSampleName (required if normal_sample is set)>
+normal_bam_file: <absolute path to normal BAM/CRAM (optional)>
+fake_normal: false                 # set true when using a generic/unmatched normal BAM
 
-genome_build: <genome build>
-
-run_annovar: <bool>
-path_to_annovar: <path to directory containing annovar binaries>
-annovar_db: <path to directory containing annovar databases>
-
-LOD: -5
-EXPECT_ALL_GROUPS_TO_MATCH: true
-
-stepper: all
+# --- Optional Mutect2, Filtering, QC & Execution Settings ---
+# add_mutect_params: ""            # extra CLI flags passed to gatk Mutect2
+# filter_mutect_extra: ""          # extra CLI flags passed to gatk FilterMutectCalls (e.g. "--max-events-in-region 10")
+LOD: -5                            # CrosscheckFingerprints LOD threshold (matched T/N only)
+EXPECT_ALL_GROUPS_TO_MATCH: true   # CrosscheckFingerprints flag (matched T/N only)
+enable_job_grouping: true          # group connected rules into fewer cluster jobs (default: true)
+# orientation_mem_mb: 8000         # LearnReadOrientationModel mem_mb override (defaults: 8000 WES/coding, 20000 full WGS)
+# mutect_mem_mb: 10000             # per-scatter Mutect2 mem_mb (default: 10000 -> -Xmx8000m)
+# mutect_threads: 1                # per-scatter Mutect2 --native-pair-hmm-threads (default: 1)

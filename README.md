@@ -1,35 +1,33 @@
 # ChapuyLab Somatic Variant Caller
 
-This repository contains a Snakemake-based pipeline for running somatic variant calling using GATK Mutect2. It is designed to process individual samples (both tumor-normal paired and tumor-only) efficiently on HPC clusters.
+This repository contains a Snakemake pipeline for somatic variant calling with GATK4 Mutect2 (`SplitIntervals` -> scattered `Mutect2` -> `GatherVcfs` / `MergeMutectStats` / `LearnReadOrientationModel` -> `FilterMutectCalls`), alongside cross-sample contamination estimation (`GetPileupSummaries` -> `CalculateContamination`) and tumor-normal fingerprint verification (`CrosscheckFingerprints`).
 
-The setup and job orchestration are managed via a helper Jupyter Notebook, which generates sample-specific configurations and execution scripts.
+Downstream post-processing (deTiN tumor-in-normal rescue, tumor-only CNV-aware filtering, ANNOVAR annotation, MAF generation, and BLAT filtering) is handled separately in `halos-mutational-postprocessing-pipeline`.
 
 ---
 
 ## Features
 
-* **Sample Configurations:** Supports matched Tumor-Normal pairs, Tumor-Only runs, and "Fake Normal" fallbacks.
-* **Cluster Ready:** Pre-configured for SLURM execution, but easily adaptable to other scheduling engines via Snakemake profiles.
-* **Annotation & Filtering:** Integrates ANNOVAR for variant annotation and deTiN for estimating tumor-in-normal contamination.
-* **Containerized:** Leverages Conda/Mamba and Singularity for reproducible environments.
-* **Tested Build:** The pipeline has been extensively tested on the `hg19` genome build.
+* **Sample Modes:** Supports matched Tumor-Normal pairs, Tumor-Only runs (no dummy fingerprint/normal keys required), and Fake-Normal fallbacks.
+* **Calling Modes:** Supports **Targeted/WES**, **Full WGS** (80-way scatter), and **WGS Coding-Only** (fast turnaround restricted to GENCODE v19 coding regions).
+* **Cluster Job Grouping:** Groups connected rules (`contamination`, `merge_and_filter`, `intervals`, `fingerprint`, `mutect`) into fewer SLURM jobs (compatible with `/home/sahays/snakemake/eils-smk-profile-v0.1/`), with opt-in `group-components` scatter packing and automatic WES/WGS memory scaling for `LearnReadOrientationModel`.
+* **Containerized & Reproducible:** Uses Conda/Mamba inside Singularity (`gatk4=4.3.0.0`).
+* **Tested Build:** Extensively tested on `hg19` / `hs37d5_PhiX`.
 
 ---
 
 ## Installation
 
 ### 1. Clone the Repository
-First, clone the pipeline to your local environment or HPC cluster and navigate into the directory:
 ```bash
 git clone https://github.com/ChapuyLab/somatic_variant_caller.git
 cd somatic_variant_caller
 ```
 
 ### 2. Base Environment Setup
-The pipeline relies on a Conda/Mamba environment to run correctly. The `base_env` configuration files are present at the root path of the cloned repository. Create and activate the environment before proceeding:
+Create and activate the base environment from `base_env.yaml`:
 ```bash
-# Example assuming the file is named environment.yml or base_env.yml
-mamba env create -f base_env.yml
+mamba env create -f base_env.yaml
 mamba activate base_env
 ```
 
@@ -37,196 +35,144 @@ mamba activate base_env
 
 ## Prerequisites and Required Data
 
-Before running the setup notebook, you must download and configure several reference databases and tools.
-
-### 1. Reference Files (GATK Best Practices)
-Download the following from the Google Cloud GATK Best Practices bucket:
+Download the GATK Best Practices somatic reference bundle (e.g., from the Google Cloud GATK Best Practices bucket):
+* **Reference Genome:** `hs37d5_PhiX.fa` (or Broad `hg19`/b37 build, with `.fai` and `.dict`)
 * **Germline resource:** `af-only-gnomad.raw.sites.vcf`
 * **Common biallelic variants:** `small_exac_common_3.vcf`
-* **Panel of Normals:** `pon.vcf`
-* **Reference Genome:** `hs37d5_PhiX.fa` (or the standard Broad `hg19` build)
-* **Haplotype map:** `hg19_nochr.map` (Available via [fingerprint_maps](https://github.com/naumanjaved/fingerprint_maps/tree/master/map_files))
-
-### 2. Annotation & Filtering Resources
-* **deTiN Data:** Requires high AF ExAC pickle file (`exac.pickle_high_af`).
-* **Target Baits:** Please provide a target or baits file (`Agilent_SureSelectv2_baits.bed`). Baits is recommended as it helps with downstream cnvcalling
-
-* **ANNOVAR:** You must download the ANNOVAR software and its human database (`humandb`). *See the detailed setup guide below.*
+* **Panel of Normals (optional, strongly recommended for tumor-only / FFPE):** `pon.vcf`
+* **Haplotype map (matched Tumor-Normal only):** `hg19_nochr.map` (from [fingerprint_maps](https://github.com/naumanjaved/fingerprint_maps/tree/master/map_files))
+* **Intervals (mode-dependent):**
+  * *WES / Panel:* target/baits BED (`target_file`)
+  * *Full WGS:* Broad 80-interval scatter bundle (`interval_folder`, from [GATK Legacy Bundles](https://console.cloud.google.com/storage/browser/gatk-legacy-bundles/b37/scattered_wgs_intervals/scatter-80)) or let `SplitIntervals` split the genome into 80 intervals automatically
+  * *WGS Coding-Only:* GENCODE v19 coding regions BED or `interval_list` (`gencode19_coding_bed`)
 
 ---
 
-## ANNOVAR Setup and Database Installation Guide
+## Calling Modes & Interval Configuration
 
-This section provides step-by-step instructions for installing ANNOVAR and downloading the specific databases required for the variant annotation protocol: `wgEncodeGencodeBasicV19`, `cytoBand`, `avsnp150`, `dbnsfp42c`, and `clinvar_20240917`.
+Mutect2 **always runs in split/scatter mode** (`scatter_count >= 2`). Mode selection is controlled by `target_file` and `wgs_coding_only` in your config YAML:
 
+| Mode | Trigger in Config | Default `scatter_count` | Default `interval_padding` | `LearnReadOrientationModel` `mem_mb` |
+| :--- | :--- | :---: | :---: | :---: |
+| **Targeted / WES** | `target_file: /path/to/baits.bed` | `2` (min `2`) | `100` bp (`0` for pre-padded BED) | `8000` MB (`-Xmx6400m`) |
+| **WGS Coding-Only (GENCODE v19)** | `target_file: ""`, `wgs_coding_only: true`, `gencode19_coding_bed: /path/to/gencode_v19_coding.bed` | `2` (min `2`) | `100` bp (`0` for pre-padded BED) | `8000` MB (`-Xmx6400m`) |
+| **Full WGS** | `target_file: ""`, `wgs_coding_only: false` | `80` (min `2`) | `0` bp | `20000` MB (`-Xmx16000m`) |
 
-### Prerequisites
-* A Linux/Unix or macOS environment.
-* **Perl** installed on your system (standard on most Unix systems).
-* Internet connection to download the software and databases.
+* **Fast-turnaround WGS coding-only mode:** Set `wgs_coding_only: true` and provide `gencode19_coding_bed` (or place a default BED at `referenceFiles/gencode_v19_coding.bed`). This overrides `interval_folder`, restricts Mutect2 to GENCODE v19 coding regions (with optional padding for splice sites and active-region reassembly), uses WES-scale scatter defaults (`2`) and relaxed orientation-model memory (`8000` MB), while keeping `GetPileupSummaries` genome-wide on `common_biallelic` for full contamination/segmentation accuracy.
+* **Contig naming note:** Ensure contig names in `gencode19_coding_bed` match your reference FASTA (e.g., `1..22, X, Y` without `chr` prefix for `hs37d5_PhiX.fa`). To build a b37/no-`chr` CDS BED from `gencode.v19.annotation.gtf.gz`:
+  ```bash
+  zcat gencode.v19.annotation.gtf.gz \
+    | awk -F'\t' '$0 !~ /^#/ && $3 == "CDS" { chr=$1; sub(/^chr/, "", chr); if (chr ~ /^([1-9]|1[0-9]|2[0-2]|X|Y)$/) print chr "\t" ($4-1) "\t" $5 }' \
+    | sort -k1,1 -k2,2n | bedtools merge -i - > gencode_v19_coding.bed
+  ```
+* **Memory overrides:** All GATK rules cap JVM heap at 80% of allocated `mem_mb` (`-Xmx`) to prevent SLURM cgroup OOM kills. Override defaults via `orientation_mem_mb`, `mutect_mem_mb`, or `mutect_threads` in config (or Snakemake `--set-resources`).
 
-### Step 1: Download and Extract ANNOVAR
+---
 
-1.  **Register and Download**: ANNOVAR is free for non-commercial use, but it requires registration. Go to the [ANNOVAR website](https://annovar.openbioinformatics.org/) and fill out the registration form. You will receive an email with a link to download the `annovar.latest.tar.gz` package.
-2.  **Extract the Package**: Once downloaded, move the file to your desired installation directory and run the following command in your terminal:
-    ```bash
-    tar -zxvf annovar.latest.tar.gz
-    ```
-3.  **Navigate to the Directory**:
-    ```bash
-    cd annovar/
-    ```
-    *You should see several Perl scripts here, including `annotate_variation.pl` and `table_annovar.pl`, as well as a folder named `humandb/`.*
+## Cluster Job Grouping
 
-### Step 2: Download the Required Databases
+Job grouping is enabled by default (`enable_job_grouping: true`; set `false` in config to submit every rule independently) and is compatible with `/home/sahays/snakemake/eils-smk-profile-v0.1/`:
 
-You will use the `annotate_variation.pl` script to pull down your specific databases into the `humandb/` directory. Run the following commands one by one.
+| Group | Rules Included | SLURM Allocation (WES / Coding-Only) | SLURM Allocation (Full WGS) |
+| :--- | :--- | :--- | :--- |
+| `intervals` | `SplitIntervals` (skipped when `interval_folder` is used) | 1 core, 4 GB, 1 h | 1 core, 4 GB, 1 h |
+| `mutect` | `mutect` (per scatter interval) | 1 core, 10 GB, 48 h per scatter | 1 core, 10 GB, 72 h per scatter |
+| `contamination` | `pileupSummaries` (T [+ N in parallel]) -> `CalculateContamination` | 1–2 cores, 4–8 GB, 8 h | 1–2 cores, 4–8 GB, 14 h |
+| `fingerprint` | `CrossCheckFingerprint` (matched T/N only) | 1 core, 4 GB, 4 h | 1 core, 4 GB, 8 h |
+| `merge_and_filter` | `GatherVCFFiles` + `MergeMutectStats` + `learnReadOrientationModel` (parallel) -> `filter_vcf` | 3 cores, 14 GB, 8 h | 3 cores, 26 GB, 24 h |
 
-> **Storage Warning:** Some of these databases (like dbNSFP) are very large. Ensure you have sufficient disk space (at least 20-30 GB free) and a stable internet connection.
-
+To pack multiple `mutect` scatter intervals onto a single SLURM node (reducing cluster submissions further), pass `--group-components` or uncomment `group-components:` in `profile/config.yaml`:
 ```bash
-# 1. Gene-based annotation (GENCODE V19)
-perl annotate_variation.pl -buildver hg19 -downdb -webfrom annovar wgEncodeGencodeBasicV19 humandb/
-
-# 2. Region-based annotation (Cytogenetic bands)
-perl annotate_variation.pl -buildver hg19 -downdb cytoBand humandb/
-
-# 3. Filter-based annotation (dbSNP 150)
-perl annotate_variation.pl -buildver hg19 -downdb -webfrom annovar avsnp150 humandb/
-
-# 4. Filter-based annotation (dbNSFP v4.2c - Functional predictions)
-perl annotate_variation.pl -buildver hg19 -downdb -webfrom annovar dbnsfp42c humandb/
-
-# 5. Filter-based annotation (ClinVar - Sept 17, 2024)
-perl annotate_variation.pl -buildver hg19 -downdb -webfrom annovar clinvar_20240917 humandb/
+# Example: pack 4 scatter intervals per SLURM job (4 cores, 40 GB per bundled job)
+snakemake ... --group-components mutect=4
 ```
 
-### 3. Configure the Snakemake Profile
-Before running the setup notebook or any jobs, you **must** edit the Snakemake profile configuration file located at `profile/config.yaml` to match your cluster's architecture.
+---
 
-Open the file and modify the following critical parameters:
+## Configure the Snakemake Profile
 
-* **`conda-prefix` and `singularity-prefix`**: These **must** be changed to absolute paths pointing to directories where you want to store your environments and images (e.g., `/home/user/somatic_variant_caller/conda_envs`). If you leave them as relative paths, Snakemake will redundantly download gigabytes of environments into every single sample folder!
-* **`default-resources`**: Uncomment these lines and define your SLURM partition/queue. For example, change `- partition=""` to `- partition="compute_node"`.
-* **`singularity-args`**: By default, `-B /:/` binds your entire filesystem to the container. If your cluster restricts this, change it to bind only your specific data drives (e.g., `"-B /scratch:/scratch,-B /projects:/projects"`).
+Before running jobs, edit `profile/config.yaml` for your cluster:
+* **`conda-prefix` and `singularity-prefix`:** Set absolute paths so environments/images are cached once and shared across samples.
+* **`default-resources`:** Set your SLURM `partition`.
+* **`singularity-args`:** Bind the filesystem paths needed on your HPC (e.g., `"-B /projects:/projects"`).
 
-**Example of an updated `profile/config.yaml`:**
-```yaml
-jobs: 10
-latency-wait: 60
-reason: True
-keep-going: True
-printshellcmds: True
-rerun-incomplete: True
-restart-times: 2
-
-# Slurm default resources (Uncomment and modify for your cluster)
-default-resources:
-  - partition="your_cluster_partition"
-# - slurm="exclude=compute[011-013]"
-
-# MUST BE ABSOLUTE PATHS
-conda-prefix: /absolute/path/to/somatic_variant_caller/conda_env_singularity
-singularity-prefix: /absolute/path/to/somatic_variant_caller/Singularity
-
-# Modify this for the bindings Singularity needs on your HPC
-singularity-args: "-B /:/"
-```
 ---
 
 ## Setup and Pipeline Execution
 
-The workflow is orchestrated using the provided helper notebook (`helper.ipynb`).
-* Please follow the steps within the notebook to run the pipeline.
-* Ensure the notebook is launched and run directly from the `base_env` mamba environment located at the root of your cloned repository.
+### Using the Helper Notebook
+Use `helper.ipynb` (launched from `base_env`) to generate per-sample config YAMLs and submission scripts.
+
+### Running on SLURM with Job Grouping
+```bash
+mamba activate base_env
+cd /path/to/sample/workdir
+snakemake \
+  --profile /home/sahays/snakemake/eils-smk-profile-v0.1/ \
+  --workflow-profile /path/to/mutect2_pipeline/profile \
+  --use-singularity --use-conda --conda-frontend mamba \
+  --configfile /path/to/sample.yaml \
+  --snakefile /path/to/mutect2_pipeline/workflow/Snakefile
+```
 
 ### Local (Non-SLURM) Execution
-
-If you are running on a local machine without a SLURM cluster, set `RUN_LOCAL = True` in the helper notebook. The generated scripts will use `--cores 8` instead of `--profile`. To run manually:
-
+Set `RUN_LOCAL = True` in `helper.ipynb`, or run:
 ```bash
 mamba activate base_env
 cd /path/to/sample/workdir
 snakemake \
   --cores 8 \
+  --workflow-profile /path/to/mutect2_pipeline/profile \
   --use-singularity --use-conda --conda-frontend mamba \
-  --workflow-profile profile/config.yaml \
   --configfile /path/to/sample.yaml \
   --snakefile /path/to/mutect2_pipeline/workflow/Snakefile
 ```
 
-### Cache Environments and Containers
-
-On many HPC clusters, compute nodes do not have internet access, or downloading massive Singularity images on the fly can cause jobs to time out. You can force Snakemake to pre-install all Conda environments and pull all Singularity containers from your head node *without* executing the actual pipeline.
-
-Because the pipeline's rules require a defined working directory to parse successfully, you must run this command **after** you have used the Jupyter notebook to generate your sample scripts.
-
-Pass any **one** of the generated `.yaml` configuration files to the command to satisfy the parser:
-
+### Cache Environments and Containers (Head Node)
+Pre-create the Conda environment and pull the Singularity image once from a node with internet access using any generated sample config:
 ```bash
 snakemake \
-  --use-conda \
-  --use-singularity \
+  --use-conda --use-singularity \
   --conda-create-envs-only \
-  --profile cubi-v1 \
-  --workflow-profile profile \
+  --workflow-profile /path/to/mutect2_pipeline/profile \
   -c 1 \
-  --configfile path/to/results/view_by_pid/PATIENT_ID/somatic_mutations/SAMPLE_NAME/SAMPLE_NAME.yaml
+  --configfile /path/to/sample.yaml \
+  --snakefile /path/to/mutect2_pipeline/workflow/Snakefile
 ```
 
-*Note: You only need to do this once. Once the environments and containers are cached in your `.snakemake` folder, all subsequently submitted cluster jobs will automatically detect and use them.*
-
 ---
 
-## WGS Interval Configuration
+## Metadata Preparation (`helper.ipynb`)
 
-For **WGS data**, the pipeline splits the genome into intervals for parallel processing. You have two options:
-
-1. **Pre-built intervals (Recommended):** Download the 80-interval scatter list from the [GATK Legacy Bundles](https://console.cloud.google.com/storage/browser/gatk-legacy-bundles/b37/scattered_wgs_intervals/scatter-80) and set `interval_folder` in your config YAML to its directory path.
-2. **Custom WGS BED file:** Set `wgs_interval_bed` in your config to a BED file covering the whole genome. The pipeline will use GATK `SplitIntervals` to scatter it.
-
-For **WES/Panel data**, simply provide the `target_file` (baits BED) in the config — the pipeline handles interval splitting automatically.
-
----
-
-## Metadata Preparation
-
-The pipeline requires a metadata dataframe to map your `.cram` or `.bam` files. If you used the ChapuyLab alignment pipeline, the notebook can automatically generate this for you.
-
-Otherwise, prepare a TSV (Tab-Separated Values) file with the following columns:
+If not auto-generating metadata from the alignment pipeline output tree, provide a TSV file with:
 
 | Column Name | Description |
 | :--- | :--- |
-| `BAM_FILE` | **(Required)** Absolute path to the alignment file. |
-| `SAMPLE_TYPE` | **(Required)** The type of sample (e.g., "tumor", "normal", "control"). **Note:** Normal/control samples *must* contain the word "normal" or "control" in this field. Do not use underscores (`_`); use hyphens (`-`) instead. |
-| `PATIENT_ID` | **(Required)** A unique identifier for the patient. Do not use underscores (`_`); use hyphens (`-`) instead. |
-| `SAMPLE_NAME` | **(Required)** A unique identifier combining Patient ID and Sample Type (e.g., `PATIENT-1_tumor`). |
-| `INSERT_SIZE` | **(Optional)** Absolute path to the output of GATK `CollectInsertSizeMetrics` (e.g., `..._insert_size_metrics.txt`). If omitted, the pipeline will compute this automatically, but providing it will save compute time. |
-
-> **Safety Check:** The helper notebook enforces strict uniqueness on the `SAMPLE_NAME` column to prevent job collisions and accidental data overwriting. If any underscores (`_`) are found in `SAMPLE_TYPE` or `PATIENT_ID`, the notebook will automatically convert them to hyphens (`-`) to ensure downstream compatibility.
+| `BAM_FILE` | **(Required)** Absolute path to the `.bam` or `.cram` alignment file. |
+| `SAMPLE_TYPE` | **(Required)** Sample type (e.g., `tumor`, `normal`, `control`). Normals must contain `normal` or `control`. Use hyphens (`-`), not underscores (`_`). |
+| `PATIENT_ID` | **(Required)** Patient identifier. Use hyphens (`-`), not underscores (`_`). |
+| `SAMPLE_NAME` | **(Required)** Unique identifier combining `PATIENT_ID` and `SAMPLE_TYPE` (e.g., `PATIENT-1_tumor`). |
 
 ---
 
 ## Pipeline Outputs
 
-After a successful run, the following files are generated per sample in the working directory:
+Each sample working directory receives:
 
 | Output File | Description |
 | :--- | :--- |
-| `<prefix>_filtered.vcf` | Filtered somatic VCF (PASS + soft-filtered variants). |
-| `<prefix>_filtered.vcf.filteringStats.tsv` | FilterMutectCalls statistics summary. |
-| `<prefix>_filtered.rescue.vcf` | VCF with deTiN-rescued somatic mutations (tumor-normal only). |
-| `detin/` | deTiN contamination estimation results (SSNVs and indels). |
-| `<prefix>_*.avinput.hg19_multianno.txt` | ANNOVAR-annotated variant table. |
-| `<prefix>_*.avinput.hg19_multianno.maf` | MAF format with annotations and VAF/count fields. |
-| `blat/<prefix>_passed.maf` | BLAT-filter passed mutations (if `stepper` is set). |
-| `blat/<prefix>_rejected.maf` | BLAT-filter rejected mutations. |
-| `contamination.table` | Cross-sample contamination estimate. |
-| `<prefix>.crosscheck_metrics` | Fingerprint cross-check results (tumor-normal only). |
+| `<prefix>_filtered.vcf` | Filtered somatic VCF from `FilterMutectCalls` (PASS + soft-filtered calls). |
+| `<prefix>_filtered.vcf.idx` | Tribble index for `<prefix>_filtered.vcf`. |
+| `<prefix>_filtered.vcf.filteringStats.tsv` | `FilterMutectCalls` filtering statistics summary. |
+| `unfiltered.vcf` / `.idx` / `.stats` | Gathered raw Mutect2 VCF, index, and merged stats (retained for re-filtering). |
+| `read-orientation-model.tar.gz` | Learned F1R2 orientation-bias prior model (for FFPE / OxoG artifacts). |
+| `contamination.table` & `tumour.segments` | `CalculateContamination` cross-sample contamination and tumor segmentation tables. |
+| `<sample>.pileup.table` | `GetPileupSummaries` pileup table(s) (retained for downstream QC/post-processing). |
+| `<prefix>.crosscheck_metrics` | `CrosscheckFingerprints` swap-check metrics (matched Tumor-Normal only). |
 
 ---
 
 ## Special Notes
 
-> ⚠️ **Important Environment Recommendation**
-> It is highly recommended that the pipeline is run in a **Singularity environment**. We have observed discrepancies in results when not using Singularity in a cluster environment.
+> **Important Environment Recommendation**
+> Always run this pipeline with `--use-singularity --use-conda`. Running outside the Singularity container can introduce environment discrepancies across HPC nodes.

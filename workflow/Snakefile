@@ -1,35 +1,53 @@
+# =============================================================================
+# ChapuyLab Mutect2 Somatic Variant Calling Pipeline Entrypoint
+# =============================================================================
+# Supported calling modes:
+#   1. Targeted / WES (`target_file` set)
+#        -> SplitIntervals (min/default 2 scatters, optional padding) -> mutect
+#        -> Gather/Merge/LearnReadOrientationModel (8 GB) -> FilterMutectCalls
+#   2. WGS Coding-Only (`wgs_coding_only: true` + `gencode19_coding_bed`)
+#        -> SplitIntervals on GENCODE v19 coding BED (min/default 2 scatters)
+#        -> mutect -> Gather/Merge/LearnReadOrientationModel (8 GB) -> FilterMutectCalls
+#   3. Full WGS (no `target_file`, `wgs_coding_only: false`)
+#        -> pre-built `interval_folder` or SplitIntervals (default 80 scatters)
+#        -> mutect -> Gather/Merge/LearnReadOrientationModel (20 GB) -> FilterMutectCalls
+#
+# Contamination (`GetPileupSummaries` -> `CalculateContamination`) runs in
+# parallel with Mutect2; `CrosscheckFingerprints` runs for matched tumor-normal
+# pairs only (skipped in tumor-only and fake-normal modes).
+# =============================================================================
+
+
+# NOTE: Keeping existing container tag so offline Singularity caches remain valid.
 container: "docker://condaforge/mambaforge"
 
 
+wildcard_constraints:
+    sample="[^/]+",
+    scatter="[0-9]+",
+
+
+# Core config parsing, calling-mode resolution, resource scaling, and helpers
 include: "rules/common.smk"
-# include: "rules/create_links.smk"
+# Pileup summaries, contamination estimation, and tumor-normal fingerprint QC
 include: "rules/contamination.smk"
+# Interval splitting, scattered Mutect2 calling, VCF gathering, and stats merging
 include: "rules/mutation_calling.smk"
+# Orientation bias modeling (F1R2) and FilterMutectCalls
 include: "rules/post_processing.smk"
-include: "rules/annovar.smk"
-include: "rules/makeMaf.smk"
-include: "rules/blatFilter.smk"
 
 
-expander = ["_filtered"]
-
-# if normal:
-#     expander += ["_filtered.rescue"]
-
-# if stepper:
-#     expander += [i + ".blat" for i in expander]
+localrules:
+    all,
 
 
 rule all:
     input:
-        expand(wrkdir / str(output_prefix + "{ifrescue}.vcf"), ifrescue=expander),
-        wrkdir / str(output_prefix + "_filtered.vcf.idx"),
-        wrkdir / str(output_prefix + "_filtered.vcf.filteringStats.tsv"),
-        wrkdir / str(output_prefix + ".crosscheck_metrics")
-        if normal and not fake_normal
-        else [],
-        # Have disabled DeTiN or tOnly as they require that cnv pipeline has been run hence running
-        # running blat filter or annovar would be redundent; a thought would be to have blatFilter run on
-        # complete set of mutations including not PASS mutations but for WGS data this might take ages
-        # Even when parallelising it: OPEN AN ISSUE on github for now
-        # Keeping the files in the scripts folder
+        wrkdir / "{}_filtered.vcf".format(output_prefix),
+        wrkdir / "{}_filtered.vcf.idx".format(output_prefix),
+        wrkdir / "{}_filtered.vcf.filteringStats.tsv".format(output_prefix),
+        (
+            wrkdir / "{}.crosscheck_metrics".format(output_prefix)
+            if normal and not fake_normal
+            else []
+        ),

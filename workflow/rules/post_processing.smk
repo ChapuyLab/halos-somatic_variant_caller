@@ -1,3 +1,14 @@
+# =============================================================================
+# Read Orientation Bias Modeling & Mutect2 Filtering (post_processing.smk)
+# =============================================================================
+# Both rules join the `merge_and_filter` group alongside `GatherVCFFiles` and
+# `MergeMutectStats`, executing all three scatter-merge/F1R2 steps in parallel
+# followed immediately by `FilterMutectCalls` in a single SLURM job.
+#
+# Downstream annotation, deTiN rescue, MAF conversion, and BLAT filtering live
+# in `halos-mutational-postprocessing-pipeline`.
+# =============================================================================
+
 
 rule learnReadOrientationModel:
     input:
@@ -7,27 +18,22 @@ rule learnReadOrientationModel:
         ),
     output:
         table=wrkdir / "read-orientation-model.tar.gz",
+    params:
+        f1r2=lambda wc, input: " ".join("-I {}".format(f) for f in input.f1r2),
+        java_mem=java_mem_mb,
     conda:
         "../envs/gatk.yaml"
-    params:
-        f1r2=" ".join(
-            [
-                "-I " + i
-                for i in expand(
-                    wrkdir / "tmp" / "f1r2_{scatter}.tar.gz",
-                    scatter=scatter_ids,
-                )
-            ]
-        ),
+    group:
+        rule_group("merge_and_filter")
     threads: 1
     log:
         logdir / "gatk/readorientation.log",
     resources:
-        mem_mb=20000,
-        runtime=72 * 60,
-        nodes=1,
+        mem_mb=orientation_mem_mb,
+        runtime=12 * 60 if is_wgs_full else 4 * 60,
     shell:
-        "gatk --java-options '-Xmx{resources.mem_mb}m' LearnReadOrientationModel {params.f1r2} -O {output.table} &> {log}"
+        "gatk --java-options '-Xmx{params.java_mem}m' LearnReadOrientationModel "
+        "{params.f1r2} -O {output.table} &> {log}"
 
 
 rule filter_vcf:
@@ -40,99 +46,28 @@ rule filter_vcf:
         read_orientation_model=wrkdir / "read-orientation-model.tar.gz",
         genome=genome,
     output:
-        vcf=wrkdir / str(output_prefix + "_filtered.vcf"),
-        idx=wrkdir / str(output_prefix + "_filtered.vcf.idx"),
-        stats=wrkdir / str(output_prefix + "_filtered.vcf.filteringStats.tsv"),
+        vcf=wrkdir / "{}_filtered.vcf".format(output_prefix),
+        idx=wrkdir / "{}_filtered.vcf.idx".format(output_prefix),
+        stats=wrkdir / "{}_filtered.vcf.filteringStats.tsv".format(output_prefix),
     params:
-        filter_mutect_extra=(
-            config["filter_mutect_extra"] if "filter_mutect_extra" in config else ""
-        ),
+        filter_mutect_extra=filter_mutect_extra,
+        java_mem=java_mem_mb,
     conda:
         "../envs/gatk.yaml"
-    threads: 4
+    group:
+        rule_group("merge_and_filter")
+    threads: 1
     log:
         logdir / "gatk/filter_vcf.log",
     resources:
         mem_mb=8000,
-        runtime=72 * 60,
-        nodes=1,
+        runtime=12 * 60 if is_wgs_full else 4 * 60,
     shell:
-        "gatk --java-options '-Xmx{resources.mem_mb}m' FilterMutectCalls -V {input.vcf} -O {output.vcf} "
+        "gatk --java-options '-Xmx{params.java_mem}m' FilterMutectCalls "
+        "-V {input.vcf} "
+        "-O {output.vcf} "
         "-R {input.genome} "
         "--contamination-table {input.contamination_table} "
         "--tumor-segmentation {input.tumour_segments} "
-        "--ob-priors {input.read_orientation_model} {params.filter_mutect_extra} &> {log}"
-
-
-# rule vcf2maf:
-#     input:
-#         vcf=wrkdir / str(output_prefix + "_filtered.vcf")
-
-
-rule convert2callstats:
-    input:
-        vcf=wrkdir / str(output_prefix + "_filtered.vcf"),
-    output:
-        callstats=temp(wrkdir / str(output_prefix + "_callstats.txt")),
-    conda:
-        "../envs/detin.yaml"
-    threads: 1
-    log:
-        logdir / "detin/callstats_convertor.log",
-    resources:
-        mem_mb=50000,
-        runtime=72 * 60,
-        nodes=1,
-    script:
-        "../scripts/vcf2callstats.py"
-
-
-rule detin:
-    input:
-        mutation_data_path=wrkdir / str(output_prefix + "_callstats.txt"),
-        indel_data_path=wrkdir / str(output_prefix + "_filtered.vcf"),
-        exac_data_path=pickle_high_af,
-    params:
-        output_name=output_prefix,
-        indel_data_type="mutect2",
-    output:
-        snvs=wrkdir / "detin" / str(output_prefix + ".deTiN_SSNVs.txt"),
-        indels=wrkdir / "detin" / str(output_prefix + ".deTiN_indels.txt"),
-        output_dir=directory(wrkdir / "detin"),
-    conda:
-        "../envs/detin.yaml"
-    threads: 1
-    log:
-        logdir / "detin/detin.log",
-    resources:
-        mem_mb=50000,
-        runtime=72 * 60,
-        nodes=1,
-    script:
-        "../scripts/detin_scripts/deTiN.py"
-        # "--mutation_data_path {input.callstats} "
-        # "--exac_data_path {input.pickle_high_af} "
-        # "--indel_data_path {input.vcf} "
-        # "--output_name {params.output_name} "
-        # "--output_dir {params.output_path} "
-        # "--indel_data_type mutect2"
-
-
-rule rescueMutations:
-    input:
-        snvs=wrkdir / "detin" / str(output_prefix + ".deTiN_SSNVs.txt"),
-        indels=wrkdir / "detin" / str(output_prefix + ".deTiN_indels.txt"),
-        vcf=wrkdir / str(output_prefix + "_filtered.vcf"),
-    output:
-        vcf=wrkdir / str(output_prefix + "_filtered.rescue.vcf"),
-    threads: 1
-    conda:
-        "../envs/detin.yaml"
-    log:
-        logdir / "detin/rescue.log",
-    resources:
-        mem_mb=8000,
-        runtime=72 * 60,
-        nodes=1,
-    script:
-        "../scripts/detin_scripts/flip2pass.py"
+        "--ob-priors {input.read_orientation_model} "
+        "{params.filter_mutect_extra} &> {log}"
